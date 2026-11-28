@@ -1,0 +1,9 @@
+{
+  "versionCode": 26000567,
+  "versionName": "0.1.0-dev.567",
+  "apkUrl": "https://raw.githubusercontent.com/andreassamitsch/I-Launcher-/downloads/I-Launcher-debug.apk",
+  "sha256": "7597c88102fe2986f77717ce376cc7a0e40afe134f020f04cd03796c1204058d",
+  "updateCompatible": true,
+  "tmdbConfigured": true,
+  "sourceSha": "b085e9f458e49f31ecd2f158a07380318df95391"
+}
