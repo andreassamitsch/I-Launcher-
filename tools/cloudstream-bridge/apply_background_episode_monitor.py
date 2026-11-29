@@ -38,9 +38,19 @@ def main(root):
 
     fun dueProviders(context: Context, account: String): List<String> {
         val now = System.currentTimeMillis()
-        return read(accountPrefs(context, account))
-            .filter { isDue(it, now) }
-            .sortedBy { it.lastCheck }.take(6).map { it.apiName }.distinct()
+        val tracked = read(accountPrefs(context, account))
+        // Include unresolved resume providers even if all successors already have identities.
+        val unresolved = if (DataStoreHelper.currentAccount != account) emptyList() else
+            DataStoreHelper.getAllResumeStateIds().orEmpty().mapNotNull { parent ->
+                val header = getKey<DownloadObjects.DownloadHeaderCached>(DOWNLOAD_HEADER_CACHE, parent.toString())
+                    ?: return@mapNotNull null
+                if (header.type == com.lagradost.cloudstream3.TvType.TvSeries &&
+                    ILauncherSeriesIdentity.cachedIdentity(parent, header.apiName) == null &&
+                    tracked.any { it.nextEpisode != null && ILauncherSeriesIdentity.normalizedTitle(it.title) ==
+                        ILauncherSeriesIdentity.normalizedTitle(header.name) }) header.apiName else null
+            }.distinct().take(2)
+        return (unresolved + tracked.filter { isDue(it, now) }
+            .sortedBy { it.lastCheck }.map { it.apiName }).distinct().take(6)
     }
 
     fun recordCompleted(context: Context?, episode: ResultEpisode) {""")
@@ -62,14 +72,19 @@ def main(root):
                 val parent = card.parentId ?: continue
                 if (card.type != com.lagradost.cloudstream3.TvType.TvSeries || card.isFromDownload ||
                     card.apiName !in active || ILauncherSeriesIdentity.cachedIdentity(parent, card.apiName) != null ||
-                    original.none { it.nextEpisode != null && it.title.trim().equals(card.name.trim(), ignoreCase = true) }) continue
+                    original.none { it.nextEpisode != null && ILauncherSeriesIdentity.normalizedTitle(it.title) ==
+                        ILauncherSeriesIdentity.normalizedTitle(card.name) }) continue
                 val key = "$account|${card.apiName}|$parent"
                 val api = apis.withLock { apis.firstOrNull { it.name == card.apiName } } ?: continue
                 if (identityAttempts.putIfAbsent(key, now) != null) continue
                 identityLoads++
-                val result = withTimeoutOrNull(10_000) { APIRepository(api).load(card.url) }
+                val result = try {
+                    withTimeoutOrNull(10_000) { APIRepository(api).load(card.url) }
+                } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (_: Exception) { null }
                 val series = (result as? Resource.Success<*>)?.value as? TvSeriesLoadResponse
-                if (series != null && series.apiName == card.apiName && DataStoreHelper.currentAccount == account) {
+                if (series != null && series.apiName == card.apiName && series.getId() == parent &&
+                    DataStoreHelper.currentAccount == account) {
                     if (ILauncherSeriesIdentity.resolveMissing(parent, series)) changed = true
                 }
             }""")

@@ -66,7 +66,9 @@ class ILauncherEpisodeWorker(context: Context, parameters: WorkerParameters) :
                     }
                 }
                 if (DataStoreHelper.currentAccount == account) {
-                    ILauncherNextEpisodeMonitor.refresh(context)
+                    ILauncherNextEpisodeMonitor.refresh(
+                        context, com.lagradost.cloudstream3.ui.home.HomeViewModel.getResumeWatching().orEmpty()
+                    )
                 }
                 true
             }

@@ -29,7 +29,11 @@ def main(root: Path) -> None:
           "            com.lagradost.cloudstream3.ILauncherSeriesIdentity.remember(parentId, series)\n            val displaySeasons = series.seasonNames?.associate")
     patch(base / "utils/AppContextUtils.kt",
           "val currentProgramIds = data.mapNotNull",
-          "val currentProgramIds = com.lagradost.cloudstream3.ILauncherSeriesIdentity.forWatchNext(data).mapNotNull")
+          """val visibleData = ILauncherNextEpisodeMonitor.visibleResumeCards(context, data)
+            val currentProgramIds = com.lagradost.cloudstream3.ILauncherSeriesIdentity.forWatchNext(visibleData).mapNotNull""")
+    patch(base / "utils/AppContextUtils.kt",
+          "ILauncherNextEpisodeMonitor.snapshot(context, data)",
+          "ILauncherNextEpisodeMonitor.snapshot(context, visibleData)")
     patch(base / "ILauncherWatchNextIntent.kt",
           """        if (isOlderEpisode(target.season, target.episode, base.season, base.episode)) return base
         val exactEpisodeId = target.episodeId ?: base.id""",

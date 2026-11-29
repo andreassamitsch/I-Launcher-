@@ -89,7 +89,7 @@ internal object ILauncherSeriesIdentity {
         if (cachedIdentity(parent, series.apiName) != null) return true
         val storage = prefs() ?: return false
         val cacheKey = key(parent, series.apiName)
-        val retryKey = "resolve_attempt_v2:$cacheKey"
+        val retryKey = "resolve_attempt_v3:$cacheKey"
         val now = System.currentTimeMillis()
         if (storage.getLong(retryKey, 0L) + RESOLVE_RETRY_MS > now) return false
         storage.edit().putLong(retryKey, now).apply()
@@ -112,17 +112,22 @@ internal object ILauncherSeriesIdentity {
                         val name = meaningfulEpisodeName(ep.name) ?: return@mapNotNull null
                         Triple(season, number, name)
                     }.distinctBy { it.first to it.second }.groupBy { it.first }
-                    val sample = named.entries.filter { it.key > 0 && it.value.size >= 2 }
-                        .minByOrNull { it.key }
-                    if (sample == null || exact.size > 3) null else {
+                    val samples = named.entries.filter { it.key > 0 && it.value.isNotEmpty() }
+                        .sortedByDescending { it.value.size }.take(2)
+                    if (samples.isEmpty() || exact.size > 3) null else {
                         exact.filter { candidate ->
-                            if (series.year != null && candidate.year != null && series.year != candidate.year) return@filter false
+                            if (series.year != null && candidate.year != null && kotlin.math.abs(series.year!! - candidate.year!!) > 1) return@filter false
                             val id = candidate.id ?: return@filter false
-                            val german = provider.bridgeTvIdentitySeason(id, sample.key, "de-DE")
-                            val english = provider.bridgeTvIdentitySeason(id, sample.key, "en-US")
-                            sample.value.filter { (_, number, name) ->
-                                (german + english).any { it.episodeNumber == number && meaningfulEpisodeName(it.name) == name }
-                            }.map { it.third }.distinct().size >= 2
+                            val matches = mutableSetOf<String>()
+                            for (sample in samples) {
+                                val german = provider.bridgeTvIdentitySeason(id, sample.key, "de-DE")
+                                val english = provider.bridgeTvIdentitySeason(id, sample.key, "en-US")
+                                sample.value.filter { (_, number, name) ->
+                                    (german + english).any { it.episodeNumber == number && meaningfulEpisodeName(it.name) == name }
+                                }.forEach { matches.add(it.third) }
+                                if (matches.size >= 2) break
+                            }
+                            matches.size >= 2
                         }.singleOrNull()
                     }
                 }
@@ -152,6 +157,33 @@ internal object ILauncherSeriesIdentity {
         val provider: String, val parent: Int, val identity: Identity?,
         val season: Int, val episode: Int, val engagement: Long = 0L,
     )
+
+    internal data class Completion(
+        val successor: Publication, val finishedSeason: Int, val finishedEpisode: Int,
+    )
+
+    /** Only hide an older resume if a verified, playable successor exists and a later
+     * completion of that exact episode (or a later episode) is recorded. Rewatching
+     * after the completion remains visible. Conflicting IDs must never be merged.
+     */
+    internal fun staleResume(resume: Publication, completions: List<Completion>, allResumes: List<Publication>): Boolean {
+        if (resume.season <= 0 || resume.episode <= 0 || resume.engagement <= 0L) return false
+        val all = allResumes + completions.map { it.successor }
+        fun ambiguous(p: Publication): Boolean = p.identity?.let { id ->
+            all.any { it.identity?.let { other -> id.sharesId(other) && id.conflicts(other) } == true }
+        } ?: false
+        return completions.any { completion ->
+            val next = completion.successor
+            val same = resume.provider == next.provider && resume.parent == next.parent ||
+                !ambiguous(resume) && !ambiguous(next) &&
+                    resume.identity?.let { id -> next.identity?.let(id::matches) } == true
+            val finished = completion.finishedSeason > resume.season ||
+                completion.finishedSeason == resume.season && completion.finishedEpisode >= resume.episode
+            val validNext = next.season > completion.finishedSeason ||
+                next.season == completion.finishedSeason && next.episode > completion.finishedEpisode
+            same && finished && validNext && next.engagement > resume.engagement
+        }
+    }
 
     /**
      * Resume rows already passed the regular resume selection. An announcement must not compete
@@ -183,7 +215,8 @@ internal object ILauncherSeriesIdentity {
         if (card.type != TvType.TvSeries || card.isFromDownload) return null
         val parent = card.parentId ?: return null
         return Publication(card.apiName, parent, cachedIdentity(parent, card.apiName),
-            card.season ?: 0, card.episode ?: 0)
+            card.season ?: 0, card.episode ?: 0,
+            DataStoreHelper.getLastWatched(parent)?.updateTime ?: 0L)
     }
 
     private fun candidate(index: Int, card: DataStoreHelper.ResumeWatchingResult): Candidate? {

@@ -37,6 +37,29 @@ class ILauncherSeriesIdentityTest {
         assertEquals(emptySet<Int>(), ILauncherSeriesIdentity.announcementWinners(listOf(resume), listOf(next)))
     }
 
+    @Test fun completedDexterEpisodeSuppressesOnlyOlderVerifiedResume() {
+        val old = publication("Serienstream", 1447063914, null, "259909", 2, 2, 100)
+        val next = publication("Huhu", -2027058230, null, "259909", 2, 3, 200)
+        val completion = ILauncherSeriesIdentity.Completion(next, 2, 2)
+        assertEquals(true, ILauncherSeriesIdentity.staleResume(old, listOf(completion), listOf(old)))
+        assertEquals(setOf(0), ILauncherSeriesIdentity.announcementWinners(emptyList(), listOf(next)))
+        val newer = old.copy(engagement = 300)
+        assertEquals(false, ILauncherSeriesIdentity.staleResume(newer, listOf(completion), listOf(newer)))
+        val playingNext = old.copy(episode = 3)
+        assertEquals(false, ILauncherSeriesIdentity.staleResume(playingNext, listOf(completion), listOf(playingNext)))
+    }
+
+    @Test fun incompleteOrAmbiguousIdentityCannotHideResume() {
+        val old = publication("a", 1, "tt123", "11", 2, 2, 100)
+        val next = publication("b", 2, "tt123", "11", 2, 3, 200)
+        val unknown = old.copy(identity = null)
+        val conflict = publication("c", 3, "tt123", "22", 2, 2, 90)
+        val completion = ILauncherSeriesIdentity.Completion(next, 2, 2)
+        assertEquals(false, ILauncherSeriesIdentity.staleResume(unknown, listOf(completion), listOf(unknown)))
+        assertEquals(false, ILauncherSeriesIdentity.staleResume(old, listOf(completion), listOf(old, conflict)))
+        assertEquals(false, ILauncherSeriesIdentity.staleResume(old, listOf(completion.copy(finishedEpisode = 1)), listOf(old)))
+    }
+
     @Test fun announcementsSelectOneVerifiedSuccessorAndPreserveUnknown() {
         val first = publication("a", 1, null, "11", 4, 5)
         val later = publication("b", 2, null, "11", 4, 6)

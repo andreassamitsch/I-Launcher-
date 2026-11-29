@@ -96,6 +96,27 @@ internal object ILauncherNextEpisodeMonitor {
         }
     }
 
+    /** Publication-only filtering. Never remove the native resume pointer or position. */
+    fun visibleResumeCards(context: Context, cards: List<com.lagradost.cloudstream3.utils.DataStoreHelper.ResumeWatchingResult>): List<com.lagradost.cloudstream3.utils.DataStoreHelper.ResumeWatchingResult> {
+        val states = read(accountPrefs(context, com.lagradost.cloudstream3.utils.DataStoreHelper.currentAccount))
+            .filter { it.nextSeason != null && it.nextEpisode != null && getLastWatched(it.parentId) == null }
+        val completions = states.map { state ->
+            ILauncherSeriesIdentity.Completion(
+                ILauncherSeriesIdentity.Publication(state.apiName, state.parentId,
+                    ILauncherSeriesIdentity.cachedIdentity(state.parentId, state.apiName),
+                    state.nextSeason ?: 0, state.nextEpisode ?: 0, state.completedAt),
+                state.finishedSeason, state.finishedEpisode,
+            )
+        }
+        val resumes = cards.mapNotNull(ILauncherSeriesIdentity::resumePublication)
+        return cards.filter { card ->
+            val resume = ILauncherSeriesIdentity.resumePublication(card)
+            val stale = resume != null && ILauncherSeriesIdentity.staleResume(resume, completions, resumes)
+            if (stale) Log.i(TAG, "suppress completed resume parent=${resume?.parent} provider=${resume?.provider}")
+            !stale
+        }
+    }
+
     /** No network work in the TvProvider write lock. A later scan fills the saved announcement. */
     fun snapshot(
         context: Context,
