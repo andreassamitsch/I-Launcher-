@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3
 
+import android.app.Activity
 import android.util.Log
 import androidx.fragment.app.FragmentActivity
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -16,7 +17,7 @@ import java.util.UUID
 internal object ILauncherWatchNextResume {
     private const val TAG = "ILauncherWatchNextResume"
     private val gate = ResumeGate()
-    private data class Pending(val ticket: String, val token: Long, val account: String)
+    private data class Pending(val ticket: String, val token: Long, val account: String, val card: DataStoreHelper.ResumeWatchingResult)
     @Volatile private var pending: Pending? = null
 
     internal class ResumeGate {
@@ -39,6 +40,41 @@ internal object ILauncherWatchNextResume {
 
     @Synchronized fun claim(ticket: String): Boolean =
         isPending(ticket) && gate.claim(ticket)
+
+    internal fun eligible(type: TvType?, downloaded: Boolean, season: Int?, episode: Int?): Boolean =
+        type == TvType.TvSeries && !downloaded && season != null && season > 0 && episode != null && episode > 0
+
+    private fun eligible(card: DataStoreHelper.ResumeWatchingResult): Boolean =
+        eligible(card.type, card.isFromDownload, card.season, card.episode)
+
+    fun canFallback(ticket: String): Boolean =
+        isPending(ticket) && pending?.card?.let(::eligible) == true
+
+    // A provider error may be reported by multiple reloads. Consume the same ticket once.
+    @Synchronized fun providerFailed(activity: Activity?, ticket: String?): Boolean {
+        val targetActivity = activity as? FragmentActivity ?: return false
+        val state = pending ?: return false
+        if (ticket == null || !canFallback(ticket) || !claim(ticket)) return false
+        main {
+            if (state.account == DataStoreHelper.currentAccount.toString() &&
+                ILauncherBridgeNavigation.isCurrentExternalLaunch(state.token) &&
+                !targetActivity.isFinishing && !targetActivity.isDestroyed) {
+                ILauncherDirectPlay.resumeAfterProviderFailure(targetActivity, state.card, state.token, state.account)
+            }
+        }
+        return true
+    }
+
+    internal fun transferPosition(
+        source: DataStoreHelper.PosDur?, target: DataStoreHelper.PosDur?,
+        sourceTime: Long, targetTime: Long,
+    ): DataStoreHelper.PosDur? {
+        if (source == null || source.duration < 30_000L ||
+            source.position <= 0L || source.position >= source.duration) return null
+        if (target == null || target.position <= 0L) return source
+        // Never overwrite another provider's existing progress when its age is unknown.
+        return source.takeIf { sourceTime > targetTime && targetTime > 0L }
+    }
 
     internal data class Coordinate(val id: Int, val season: Int?, val episode: Int?)
     internal fun select(rows: List<Coordinate>, id: Int?, season: Int?, episode: Int?): Int? {
@@ -74,7 +110,7 @@ internal object ILauncherWatchNextResume {
                         ILauncherBridgeNavigation.navigateExternal(activity, token) {
                             if (valid()) {
                                 val ticket = UUID.randomUUID().toString()
-                                pending = Pending(ticket, token, account)
+                                pending = Pending(ticket, token, account, card)
                                 gate.register(ticket)
                                 Log.i(TAG, "resume handed to result waitedMs=${attempt * 250L}")
                                 activity.loadSearchResult(card, START_ACTION_LOAD_EP, card.id, ticket)
@@ -86,8 +122,15 @@ internal object ILauncherWatchNextResume {
                     if (done || PluginManager.isSafeMode() || attempt == 360) {
                         Log.w(TAG, "resume provider unavailable complete=$done")
                         main {
-                            if (valid()) ILauncherBridgeSetup.showProviderUnavailableDialog(activity, card.apiName) {
-                                if (ILauncherBridgeNavigation.isCurrentExternalLaunch(token)) start(activity, target)
+                            if (valid()) {
+                                if (eligible(card)) {
+                                    loading.dismiss()
+                                    ILauncherDirectPlay.resumeAfterProviderFailure(activity, card, token, account)
+                                } else {
+                                    ILauncherBridgeSetup.showProviderUnavailableDialog(activity, card.apiName) {
+                                        if (ILauncherBridgeNavigation.isCurrentExternalLaunch(token)) start(activity, target)
+                                    }
+                                }
                             }
                         }
                         return@ioSafe
