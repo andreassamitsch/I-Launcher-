@@ -55,6 +55,7 @@ jobs:
           python i-launcher/tools/cloudstream-bridge/apply_next_episode_monitor.py cloudstream
           python i-launcher/tools/cloudstream-bridge/apply_external_session_fix.py cloudstream
           python i-launcher/tools/cloudstream-bridge/apply_dev_version.py cloudstream
+          python i-launcher/tools/cloudstream-bridge/apply_voe_hls_audio_fix.py cloudstream
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -94,6 +95,7 @@ jobs:
         working-directory: cloudstream
         run: |
           chmod +x ./gradlew
+          ./gradlew :library:jvmTest --tests 'com.lagradost.cloudstream3.utils.M3u8HelperTest' --stacktrace
           ./gradlew :app:testPrereleaseDebugUnitTest :app:assemblePrereleaseDebug --stacktrace
 
       - name: Verify package and prepare development channel
