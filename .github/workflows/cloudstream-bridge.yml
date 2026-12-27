@@ -123,11 +123,71 @@ jobs:
           {
             "versionCode": $BRIDGE_VERSION_CODE,
             "versionName": "$BRIDGE_VERSION_NAME",
-            "apkUrl": "https://raw.githubusercontent.com/andreassamitsch/I-Launcher-/cloudstream-downloads/CloudStream-I-Launcher-Bridge.apk",
+            "apkUrl": "https://github.com/${GITHUB_REPOSITORY}/releases/download/cloudstream-bridge-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}/CloudStream-I-Launcher-Bridge.apk",
             "sha256": "$SHA256",
             "sourceSha": "$GITHUB_SHA"
           }
           EOF
+
+      - name: Compare APK size and native libraries with previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import collections, json, os, urllib.request, zipfile
+          from pathlib import Path
+          manifest_url = "https://raw.githubusercontent.com/andreassamitsch/I-Launcher-/cloudstream-downloads/update.json"
+          new = Path("bridge-output/CloudStream-I-Launcher-Bridge.apk")
+          old = Path("previous-cloudstream.apk")
+          try:
+              with urllib.request.urlopen(manifest_url, timeout=60) as response:
+                  manifest = json.load(response)
+              with urllib.request.urlopen(manifest["apkUrl"], timeout=120) as response, old.open("wb") as target:
+                  import shutil
+                  shutil.copyfileobj(response, target)
+              import hashlib
+              if hashlib.file_digest(old.open("rb"), "sha256").hexdigest().lower() != manifest["sha256"].lower():
+                  raise ValueError("Previous APK checksum mismatch")
+          except Exception as exc:
+              print(f"::warning::Previous APK comparison unavailable: {exc}")
+              old.unlink(missing_ok=True)
+          def entries(path):
+              if not path.exists():
+                  return {}
+              with zipfile.ZipFile(path) as apk:
+                  return {entry.filename: entry.compress_size for entry in apk.infolist()}
+          def group(name):
+              if name.startswith("lib/"):
+                  return "/".join(name.split("/")[:2])
+              if name.startswith("classes") and name.endswith(".dex"):
+                  return "DEX"
+              return name.split("/")[0]
+          before, after = entries(old), entries(new)
+          groups = collections.defaultdict(lambda: [0, 0])
+          for name, size in before.items():
+              groups[group(name)][0] += size
+          for name, size in after.items():
+              groups[group(name)][1] += size
+          lines = ["## CloudStream APK size analysis", "", f"New APK: {new.stat().st_size / 1048576:.2f} MiB"]
+          if old.exists():
+              lines += [f"Previous APK ({manifest['versionName']}): {old.stat().st_size / 1048576:.2f} MiB", "", "| Group | Previous MiB | New MiB | Delta MiB |", "|---|---:|---:|---:|"]
+              for name, (a, b) in sorted(groups.items(), key=lambda item: item[1][1]-item[1][0], reverse=True):
+                  lines.append(f"| {name} | {a/1048576:.2f} | {b/1048576:.2f} | {(b-a)/1048576:+.2f} |")
+              lines += ["", "### Largest individual entry increases", "", "| Entry | Delta MiB |", "|---|---:|"]
+              for name in sorted(after.keys() | before.keys(), key=lambda name: after.get(name,0)-before.get(name,0), reverse=True)[:30]:
+                  delta = after.get(name,0)-before.get(name,0)
+                  if delta > 0:
+                      lines.append(f"| {name} | {delta/1048576:+.2f} |")
+          else:
+              lines += ["", "Previous APK unavailable; showing current native libraries.", "", "| Group | MiB |", "|---|---:|"]
+              for name, (_, size) in sorted(groups.items(), key=lambda item: item[1][1], reverse=True):
+                  lines.append(f"| {name} | {size/1048576:.2f} |")
+          report = "\n".join(lines) + "\n"
+          print(report)
+          Path("bridge-output/apk-size-report.md").write_text(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(report)
+          PY
 
       - name: Upload CloudStream bridge APK
         uses: actions/upload-artifact@v4
@@ -137,6 +197,7 @@ jobs:
             bridge-output/CloudStream-I-Launcher-Bridge.apk
             bridge-output/CloudStream-I-Launcher-Bridge.sha256
             bridge-output/update.json
+            bridge-output/apk-size-report.md
           retention-days: 14
 
       - name: Publish stable CloudStream development download branch
@@ -144,27 +205,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          TAG="cloudstream-bridge-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" bridge-output/CloudStream-I-Launcher-Bridge.apk bridge-output/CloudStream-I-Launcher-Bridge.sha256 bridge-output/apk-size-report.md --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "CloudStream I Launcher Bridge ${BRIDGE_VERSION_NAME}" --notes "Signed CloudStream bridge APK; upstream 6db796b4."
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/CloudStream-I-Launcher-Bridge.apk"
+          curl --fail --location --retry 3 --output /tmp/verified-cloudstream.apk "$APK_URL"
+          EXPECTED_SHA="$(awk '{print $1}' bridge-output/CloudStream-I-Launcher-Bridge.sha256)"
+          echo "$EXPECTED_SHA  /tmp/verified-cloudstream.apk" | sha256sum --check
+          rm -f /tmp/verified-cloudstream.apk
           rm -rf cloudstream-publish
           git clone --no-checkout "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" cloudstream-publish
           cd cloudstream-publish
           git checkout --orphan cloudstream-downloads-new
           git rm -rf . >/dev/null 2>&1 || true
-          cp ../bridge-output/CloudStream-I-Launcher-Bridge.apk .
           cp ../bridge-output/CloudStream-I-Launcher-Bridge.sha256 .
           cp ../bridge-output/update.json .
           touch .nojekyll
           cat > README.md <<EOF
           # CloudStream I Launcher Bridge
 
-          Diese Branch enthält die aktuelle signierte Development-APK der CloudStream-Anpassung für I Launcher.
+          Diese Branch enthält das Update-Manifest der signierten Development-APK. Die APK selbst liegt als GitHub Release Asset vor.
 
-          - APK: https://raw.githubusercontent.com/andreassamitsch/I-Launcher-/cloudstream-downloads/CloudStream-I-Launcher-Bridge.apk
+          - APK: ${APK_URL}
           - Update-Manifest: https://raw.githubusercontent.com/andreassamitsch/I-Launcher-/cloudstream-downloads/update.json
           - Version: ${BRIDGE_VERSION_NAME} (${BRIDGE_VERSION_CODE})
           - Source: ${GITHUB_SHA}
 
           Die APK wird aus dem fixierten CloudStream-Upstream-Commit 6db796b4f12eafd60e043d7405ae9d5c8109e28b plus den versionierten Bridge-Patches gebaut und mit dem stabilen I-Launcher-Development-Key signiert.
           EOF
-          git add CloudStream-I-Launcher-Bridge.apk CloudStream-I-Launcher-Bridge.sha256 update.json README.md .nojekyll
+          git add CloudStream-I-Launcher-Bridge.sha256 update.json README.md .nojekyll
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish CloudStream I Launcher Bridge ${BRIDGE_VERSION_NAME}"
           git push origin HEAD:cloudstream-downloads --force
