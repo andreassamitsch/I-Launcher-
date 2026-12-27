@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: recloudstream/cloudstream
-          ref: a28e6468f54cfe420feebd205d3d21d08ed0cde8
+          ref: 6db796b4f12eafd60e043d7405ae9d5c8109e28b
           path: cloudstream
           submodules: recursive
           fetch-depth: 1
@@ -163,7 +163,7 @@ jobs:
           - Version: ${BRIDGE_VERSION_NAME} (${BRIDGE_VERSION_CODE})
           - Source: ${GITHUB_SHA}
 
-          Die APK wird aus dem fixierten CloudStream-Upstream-Commit a28e6468f54cfe420feebd205d3d21d08ed0cde8 plus den versionierten Bridge-Patches gebaut und mit dem stabilen I-Launcher-Development-Key signiert.
+          Die APK wird aus dem fixierten CloudStream-Upstream-Commit 6db796b4f12eafd60e043d7405ae9d5c8109e28b plus den versionierten Bridge-Patches gebaut und mit dem stabilen I-Launcher-Development-Key signiert.
           EOF
           git add CloudStream-I-Launcher-Bridge.apk CloudStream-I-Launcher-Bridge.sha256 update.json README.md .nojekyll
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Publish CloudStream I Launcher Bridge ${BRIDGE_VERSION_NAME}"
