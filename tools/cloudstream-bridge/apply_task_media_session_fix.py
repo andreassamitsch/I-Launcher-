@@ -111,9 +111,16 @@ import com.lagradost.cloudstream3.ILauncherPlaybackSession
                 },
                 subSources,
                 currentWindow,""")
+    # Keep upstream libass initialization and attach metadata at the builder result.
     replace_once(exo, """        return exoPlayerBuilder.build().apply {
+            // Must be attached before setMediaSource
+            libass?.attach(this)
+            libass?.attachOverlay(subtitleHelper.exoPlayerView)
             setPlayWhenReady(playWhenReady)""", """        return exoPlayerBuilder.build().apply {
             bridgeMediaMetadata?.let { setPlaylistMetadata(it) }
+            // Must be attached before setMediaSource
+            libass?.attach(this)
+            libass?.attachOverlay(subtitleHelper.exoPlayerView)
             setPlayWhenReady(playWhenReady)""")
     view = base / "ui/player/PlayerView.kt"
     replace_once(view, """        }
