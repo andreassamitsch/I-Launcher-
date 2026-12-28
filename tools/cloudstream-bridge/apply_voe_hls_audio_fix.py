@@ -185,7 +185,7 @@ def main(root: Path) -> None:
             assertEquals(ExtractorLinkType.M3U8, link.type)
             assertEquals(headers, link.headers)
             assertEquals("https://example.org/", link.referer)
-            assertEquals(link.quality.takeIf { it > 0 }, link.bridgeHlsPreferredHeight)
+            assertEquals(link.quality.takeUnless { it == Qualities.Unknown.value }, link.bridgeHlsPreferredHeight)
         }
         assertEquals(listOf("/a/b/voe-master.m3u8"), requestedPaths.toList())
     }
