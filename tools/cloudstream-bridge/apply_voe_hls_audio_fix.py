@@ -72,14 +72,79 @@ def main(root: Path) -> None:
             (parsed.audios.any { it.url != null } ||
                 parsed.variants.any { it.audioGroupId != null })
         ) {
-            // The individual video playlist does not necessarily contain
-            // audio. The player's existing video-track selector can choose
-            // 720p or another resolution from the intact master playlist.
-            Log.i(TAG, "VOE: keeping HLS master with audio renditions")
-            return listOf(m3u8)
+            // Each selectable resolution keeps the full master URL. Video
+            // selection happens inside Media3, never by dropping audio groups.
+            val heights = parsed.variants
+                .filterNot { it.isTrickPlay() }
+                .map { it.format.height }
+                .filter { it > 0 }
+                .distinct()
+            Log.i(TAG, "VOE: keeping HLS master; selectable heights=$heights")
+            return heights.map { m3u8.copy(quality = it) } + m3u8
         }
 
         var anyFound = false""")
+    replace_once(helper, """                    this.headers = stream.headers
+                }""", """                    this.headers = stream.headers
+                    if (preserveAudioGroups && stream.streamUrl == streamUrl) {
+                        this.bridgeHlsPreferredHeight = stream.quality?.takeIf { it > 0 }
+                    }
+                }""")
+    # Keep the existing constructor, serialization, and extension signatures.
+    # This is local playback metadata, not extractorData or a URL modification.
+    extractor = base / "utils/ExtractorApi.kt"
+    replace_once(extractor, """    @Transient private var videoSize: Long? = null""", """    @Transient private var videoSize: Long? = null
+
+    /** Requested height for a bridge link that retains the complete HLS master. */
+    @Transient var bridgeHlsPreferredHeight: Int? = null
+
+    /** Distinguish resolution choices sharing one master; normal links remain URL-deduped. */
+    fun bridgePlaybackKey(): Pair<String, Int?> = url to bridgeHlsPreferredHeight""")
+
+    player = root / "app/src/main/java/com/lagradost/cloudstream3/ui/player"
+    repo_generator = player / "RepoLinkGenerator.kt"
+    replace_once(repo_generator, "val currentLinksUrls = ConcurrentHashMap.newKeySet<String>()",
+                 "val currentLinksUrls = ConcurrentHashMap.newKeySet<Pair<String, Int?>>()")
+    replace_once(repo_generator, "currentLinksUrls.add(link.url)\n",
+                 "currentLinksUrls.add(link.bridgePlaybackKey())\n")
+    replace_once(repo_generator, "!currentLinksUrls.add(link.url)",
+                 "!currentLinksUrls.add(link.bridgePlaybackKey())")
+
+    exo = player / "CS3IPlayer.kt"
+    replace_once(exo, """        onlineSource: HttpDataSource.Factory? = null,
+    ) {
+        Log.i(TAG, "loadExo")""", """        onlineSource: HttpDataSource.Factory? = null,
+        bridgePreferredHeight: Int? = null,
+    ) {
+        Log.i(TAG, "loadExo")""")
+    replace_once(exo, """            event(PlayerAttachedEvent(exoPlayer))
+            exoPlayer?.prepare()""", """            // Apply the source's requested resolution before preparing Media3.
+            // Audio and subtitle renditions remain part of the original master.
+            bridgePreferredHeight?.takeIf { it > 0 }?.let { height ->
+                exoPlayer?.let { player ->
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setMinVideoSize(0, height)
+                        .setMaxVideoSize(Int.MAX_VALUE, height)
+                        .build()
+                    Log.i(TAG, "VOE: requested HLS video height=$height")
+                }
+            }
+            event(PlayerAttachedEvent(exoPlayer))
+            exoPlayer?.prepare()""")
+    replace_once(exo, """                audioSources = audioSources,
+                onlineSource = onlineSourceFactory
+            )""", """                audioSources = audioSources,
+                onlineSource = onlineSourceFactory,
+                bridgePreferredHeight = link.bridgeHlsPreferredHeight
+            )""")
+    # The existing explicit track override can change resolution. If there is
+    # no usable track ID, remove our minimum before applying the normal limit.
+    replace_once(exo, """            ?.setMaxVideoSize(width, height)
+            ?.build()""", """            ?.setMinVideoSize(0, 0)
+            ?.setMaxVideoSize(width, height)
+            ?.build()""")
+
     voe = base / "extractors/Voe.kt"
     replace_once(voe, "import com.lagradost.cloudstream3.utils.M3u8Helper\n",
                  "import com.lagradost.cloudstream3.utils.M3u8Helper2\n")
@@ -111,11 +176,17 @@ def main(root: Path) -> None:
         val masterUrl = "http://$host/a/b/voe-master.m3u8"
         val headers = mapOf("Origin" to "https://example.org")
         val links = M3u8Helper2.generateM3u8PreservingAudio("Voe", masterUrl, "https://example.org/", headers)
-        assertEquals(listOf(masterUrl), links.map { it.url })
-        assertEquals(ExtractorLinkType.M3U8, links.single().type)
-        assertEquals(headers, links.single().headers)
-        assertEquals("https://example.org/", links.single().referer)
-        assertEquals(Qualities.Unknown.value, links.single().quality)
+        assertEquals(3, links.size)
+        assertEquals(setOf(masterUrl), links.map { it.url }.toSet())
+        assertEquals(setOf(720, 1080, Qualities.Unknown.value), links.map { it.quality }.toSet())
+        assertEquals(setOf(720, 1080, null), links.map { it.bridgeHlsPreferredHeight }.toSet())
+        assertEquals(3, links.map { it.bridgePlaybackKey() }.distinct().size)
+        links.forEach { link ->
+            assertEquals(ExtractorLinkType.M3U8, link.type)
+            assertEquals(headers, link.headers)
+            assertEquals("https://example.org/", link.referer)
+            assertEquals(link.quality.takeIf { it > 0 }, link.bridgeHlsPreferredHeight)
+        }
         assertEquals(listOf("/a/b/voe-master.m3u8"), requestedPaths.toList())
     }
 
@@ -126,6 +197,7 @@ def main(root: Path) -> None:
         assertEquals(setOf(720, 1080, Qualities.Unknown.value), links.map { it.quality }.toSet())
         assertTrue(links.any { it.url == masterUrl })
         assertTrue(links.any { it.url.endsWith("/720.m3u8") })
+        assertTrue(links.all { it.bridgeHlsPreferredHeight == null })
     }
 
     @Test
